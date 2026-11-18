@@ -215,6 +215,19 @@ export const api = {
     );
   },
 
+  async updateBookCover(bookId: string, coverUrl: string): Promise<void> {
+    const local = await getLocalData(LOCAL_BOOKS_KEY);
+    const updated = local.map(b => (b.id === bookId ? { ...b, cover_url: coverUrl } : b));
+    await saveLocalData(LOCAL_BOOKS_KEY, updated);
+
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        await supabase.from('books').update({ cover_url: coverUrl }).eq('id', bookId);
+      }
+    } catch {}
+  },
+
   // Reading Progress (Offline-first & Supabase sync)
   async updateProgress(bookId: string, currentPage: number, totalPages: number): Promise<ReadingProgress> {
     const status = currentPage >= totalPages ? 'completed' : 'reading';

@@ -4,7 +4,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 const AnyWebView = WebView as any;
 import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import { Book } from '../types';
 import { api } from '../lib/api';
@@ -25,6 +24,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
   const [commentsVisible, setCommentsVisible] = useState(false);
   const [reviewVisible, setReviewVisible] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [rotation, setRotation] = useState<number>(0);
 
   // PDF State
   const [pdfSource, setPdfSource] = useState<string | null>(book.pdf_url);
@@ -56,6 +56,31 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
     }, 4000);
     return () => clearTimeout(timer);
   }, []);
+
+  const handleRotate = () => {
+    const nextRot = (rotation + 90) % 360;
+    setRotation(nextRot);
+    webViewRef.current?.injectJavaScript(`
+      if (window.setRotation) { window.setRotation(${nextRot}); }
+      true;
+    `);
+  };
+
+  const handleSaveCoverThumbnail = async (dataUrl: string) => {
+    if (book.cover_url && !book.cover_url.startsWith('data:')) {
+      return;
+    }
+    try {
+      const base64Data = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+      const coverPath = `${FileSystem.documentDirectory}cover_${book.id}.jpg`;
+      await FileSystem.writeAsStringAsync(coverPath, base64Data, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      await api.updateBookCover(book.id, coverPath);
+    } catch (err) {
+      console.warn('Failed to save cover thumbnail:', err);
+    }
+  };
 
   const sendPdfToWebView = async () => {
     if (!webViewRef.current || isSending.current) return;
@@ -95,26 +120,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
       setLoadingPdf(false);
     } finally {
       isSending.current = false;
-    }
-  };
-
-  const handleOpenInNativeViewer = async () => {
-    if (!pdfSource || !isReadable) {
-      Alert.alert('File Expired', 'Please re-attach the PDF file first.');
-      return;
-    }
-
-    try {
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(pdfSource, {
-          mimeType: 'application/pdf',
-          dialogTitle: 'Buka Buku: ' + book.title,
-        });
-      } else {
-        Alert.alert('Notice', 'Native viewer sharing is not available.');
-      }
-    } catch (e: any) {
-      Alert.alert('Error', e.message || 'Cannot open PDF in native viewer');
     }
   };
 
@@ -254,6 +259,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
           }
         }
 
+        let currentRotation = 0;
+
+        window.setRotation = function(rot) {
+          currentRotation = rot;
+          renderPage(activePage);
+        };
+
         function renderPage(num) {
           if (!pdfInstance) {
             setStatus('PDF belum siap.');
@@ -262,7 +274,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
           setStatus('Memuat halaman ' + num + '...');
 
           pdfInstance.getPage(num).then(page => {
-            const viewport = page.getViewport({ scale: 1.5 });
+            const rot = (page.rotate + currentRotation) % 360;
+            const viewport = page.getViewport({ scale: 1.5, rotation: rot });
             canvas.height = viewport.height;
             canvas.width = viewport.width;
             canvas.style.display = 'block';
@@ -274,6 +287,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
             }).promise.then(function() {
               if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
                 window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'RENDER_SUCCESS', page: num }));
+
+                if (num === 1) {
+                  try {
+                    const thumb = canvas.toDataURL('image/jpeg', 0.6);
+                    window.ReactNativeWebView.postMessage(JSON.stringify({
+                      type: 'PAGE_1_THUMBNAIL',
+                      thumbnail: thumb,
+                    }));
+                  } catch(e) {}
+                }
               }
             }).catch(function(renderErr) {
               setStatus('Gagal render halaman: ' + (renderErr ? renderErr.message : ''));
@@ -370,12 +393,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
             <Text style={styles.bookAuthor} numberOfLines={1}>{book.author || 'Unknown Author'}</Text>
           </View>
 
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {pdfSource && isReadable && (
-              <TouchableOpacity onPress={handleOpenInNativeViewer} style={styles.actionBtn}>
-                <Ionicons name="open-outline" size={18} color={colors.primary} />
-              </TouchableOpacity>
-            )}
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <TouchableOpacity 
+              onPress={handleRotate} 
+              style={styles.navBtn}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="refresh" size={19} color={colors.primary} />
+            </TouchableOpacity>
             <TouchableOpacity onPress={() => setCommentsVisible(true)} style={styles.navBtn}>
               <Ionicons name="chatbubble-ellipses-outline" size={20} color={colors.primary} />
             </TouchableOpacity>
@@ -410,6 +436,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
                 setLoadingPdf(false);
               } else if (data.type === 'RENDER_SUCCESS') {
                 setLoadingPdf(false);
+              } else if (data.type === 'PAGE_1_THUMBNAIL' && data.thumbnail) {
+                handleSaveCoverThumbnail(data.thumbnail);
               } else if (data.type === 'ERROR' || data.type === 'RENDER_ERROR') {
                 setLoadingPdf(false);
                 if (data.message) {
@@ -419,20 +447,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
             } catch {}
           }}
         />
-
-        {/* Quick Launch Banner for Native App Reader */}
-        {pdfSource && isReadable && (
-          <View style={styles.nativePromptBar}>
-            <TouchableOpacity 
-              style={styles.nativeLaunchBtn} 
-              onPress={handleOpenInNativeViewer}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="eye" size={16} color="#ffffff" />
-              <Text style={styles.nativeLaunchText}>Buka di PDF Viewer HP (Drive/Acrobat)</Text>
-            </TouchableOpacity>
-          </View>
-        )}
 
         {(!isReadable || loadingPdf) && (
           <View style={styles.loadingOverlay}>
@@ -515,13 +529,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     backgroundColor: colors.surfaceSubtle,
   },
-  actionBtn: {
-    padding: 8,
-    borderRadius: radius.md,
-    backgroundColor: 'rgba(59, 130, 246, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(59, 130, 246, 0.3)',
-  },
   titleContainer: {
     flex: 1,
     marginHorizontal: spacing.md,
@@ -545,35 +552,6 @@ const styles = StyleSheet.create({
     width: Dimensions.get('window').width,
     height: '100%',
     backgroundColor: '#0a0a0a',
-  },
-  nativePromptBar: {
-    position: 'absolute',
-    top: 10,
-    left: 16,
-    right: 16,
-    zIndex: 10,
-  },
-  nativeLaunchBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(24, 24, 27, 0.95)',
-    borderWidth: 1,
-    borderColor: 'rgba(59, 130, 246, 0.4)',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: radius.lg,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  nativeLaunchText: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '700',
   },
   loadingOverlay: {
     position: 'absolute',

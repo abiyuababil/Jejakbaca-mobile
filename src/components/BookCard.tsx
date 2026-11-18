@@ -30,7 +30,12 @@ export const BookCard: React.FC<BookCardProps> = ({
           <Image source={{ uri: book.cover_url }} style={styles.coverImage} resizeMode="cover" />
         ) : (
           <View style={styles.placeholderCover}>
-            <Ionicons name="book-outline" size={32} color={colors.textMuted} />
+            <View style={styles.bookSpineBar} />
+            <Ionicons name="document-text" size={26} color={colors.primary} style={{ marginBottom: 6 }} />
+            <Text style={styles.placeholderTitle} numberOfLines={2}>{book.title}</Text>
+            {book.author ? (
+              <Text style={styles.placeholderAuthor} numberOfLines={1}>{book.author}</Text>
+            ) : null}
           </View>
         )}
 
@@ -105,7 +110,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   coverContainer: {
-    height: 140,
+    height: 150,
     backgroundColor: colors.surfaceSubtle,
     position: 'relative',
     justifyContent: 'center',
@@ -116,8 +121,36 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   placeholderCover: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#141416',
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    position: 'relative',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.06)',
+  },
+  bookSpineBar: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 5,
+    backgroundColor: colors.primary,
+  },
+  placeholderTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#f4f4f5',
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  placeholderAuthor: {
+    fontSize: 11,
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginTop: 4,
   },
   badgeCompleted: {
     position: 'absolute',
