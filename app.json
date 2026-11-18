@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "JejakBaca",
+    "slug": "jejakbaca-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "jejakbaca",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "backgroundColor": "#0a0a0a",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.jejakbaca.mobile"
+    },
+    "android": {
+      "package": "com.jejakbaca.mobile",
+      "permissions": [
+        "INTERNET",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "READ_MEDIA_DOCUMENTS"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-document-picker",
+      "expo-asset",
+      "expo-font",
+      "expo-sharing"
+    ]
+  }
+}
