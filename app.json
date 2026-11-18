@@ -30,6 +30,12 @@
       "expo-asset",
       "expo-font",
       "expo-sharing"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "6913a1e9-5d15-4b77-9e63-0b7aa8aeccfe"
+      }
+    },
+    "owner": "abiyunjay"
   }
 }

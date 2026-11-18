@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, ActivityIndicator, StyleSheet, StatusBar } from 'react-native';
+import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from './src/hooks/useAuth';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
@@ -44,7 +45,7 @@ const MainNavigation = () => {
 export default function App() {
   return (
     <AuthProvider>
-      <StatusBar barStyle="light-content" backgroundColor={colors.background} />
+      <StatusBar style="light" />
       <MainNavigation />
     </AuthProvider>
   );

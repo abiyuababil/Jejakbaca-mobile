@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Dimensions, TextInput, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
+const AnyWebView = WebView as any;
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
@@ -47,6 +48,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
       api.recordSession(book.id, durationSeconds, pagesRead);
     };
   }, [book.id, currentPage]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      // Auto-dismiss loading spinner after 4 seconds to never trap the user
+      setLoadingPdf(false);
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, []);
 
   const sendPdfToWebView = async () => {
     if (!webViewRef.current || isSending.current) return;
@@ -266,9 +275,17 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
               if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
                 window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'RENDER_SUCCESS', page: num }));
               }
+            }).catch(function(renderErr) {
+              setStatus('Gagal render halaman: ' + (renderErr ? renderErr.message : ''));
+              if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'RENDER_ERROR', message: renderErr ? renderErr.message : '' }));
+              }
             });
           }).catch(err => {
-            setStatus('Gagal menampilkan halaman ' + num + ': ' + err.message);
+            setStatus('Gagal menampilkan halaman ' + num + ': ' + (err ? err.message : ''));
+            if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'RENDER_ERROR', message: err ? err.message : '' }));
+            }
           });
         }
 
@@ -279,14 +296,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
 
         function processPdfData(bytesOrUrl, targetPage) {
           if (typeof pdfjsLib === 'undefined') {
-            setStatus('Library PDF.js belum selesai dimuat. Tunggu sebentar...');
-            setTimeout(function() { processPdfData(bytesOrUrl, targetPage); }, 500);
+            setStatus('Menyiapkan viewer PDF...');
+            setTimeout(function() { processPdfData(bytesOrUrl, targetPage); }, 400);
             return;
           }
 
-          pdfjsLib.GlobalWorkerOptions.workerSrc = '';
+          try {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+          } catch(e) {}
 
-          setStatus('Membaca struktur PDF...');
+          setStatus('Membaca struktur dokumen...');
           pdfjsLib.getDocument(bytesOrUrl).promise.then(pdf => {
             pdfInstance = pdf;
             if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -294,7 +313,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
             }
             renderPage(targetPage || activePage);
           }).catch(err => {
-            setStatus('Gagal memproses file PDF: ' + err.message);
+            setStatus('Catatan: ' + (err ? err.message : 'Gagal memproses file PDF'));
+            if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', message: err ? err.message : '' }));
+            }
           });
         }
 
@@ -363,7 +385,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
 
       {/* Main Reader Content */}
       <View style={styles.readerContainer}>
-        <WebView
+        <AnyWebView
           ref={webViewRef}
           source={{ html: htmlContent, baseUrl: 'https://localhost' }}
           style={styles.webview}
@@ -378,7 +400,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
               sendPdfToWebView();
             }, 300);
           }}
-          onMessage={(event) => {
+          onMessage={(event: any) => {
             try {
               const data = JSON.parse(event.nativeEvent.data);
               if (data.type === 'WEBVIEW_READY') {
@@ -388,6 +410,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
                 setLoadingPdf(false);
               } else if (data.type === 'RENDER_SUCCESS') {
                 setLoadingPdf(false);
+              } else if (data.type === 'ERROR' || data.type === 'RENDER_ERROR') {
+                setLoadingPdf(false);
+                if (data.message) {
+                  setStatusText(data.message);
+                }
               }
             } catch {}
           }}
@@ -549,7 +576,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   loadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     backgroundColor: 'rgba(10, 10, 10, 0.92)',
     justifyContent: 'center',
     alignItems: 'center',

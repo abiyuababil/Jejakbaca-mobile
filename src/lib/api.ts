@@ -181,6 +181,12 @@ export const api = {
 
         if (dbData) {
           newBook.id = dbData.id;
+          const updatedLocal = await getLocalData(LOCAL_BOOKS_KEY);
+          const idx = updatedLocal.findIndex(b => b.id === bookId);
+          if (idx !== -1) {
+            updatedLocal[idx] = newBook;
+            await saveLocalData(LOCAL_BOOKS_KEY, updatedLocal);
+          }
         }
       }
     } catch (e) {
