@@ -6,33 +6,12 @@ import { useAuth } from '../hooks/useAuth';
 import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 
-const CREDENTIALS_KEY = 'jejakbaca_user_credentials';
-
 export const AuthScreen = () => {
-  const { signInAsGuest, setUserDirectly } = useAuth();
+  const { signInAsGuest } = useAuth();
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-
-  const getSavedCredentials = async (): Promise<Record<string, string>> => {
-    try {
-      const raw = await SecureStore.getItemAsync(CREDENTIALS_KEY);
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  };
-
-  const saveCredential = async (em: string, pw: string) => {
-    try {
-      const creds = await getSavedCredentials();
-      creds[em.toLowerCase()] = pw;
-      await SecureStore.setItemAsync(CREDENTIALS_KEY, JSON.stringify(creds));
-    } catch (e) {
-      console.warn(e);
-    }
-  };
 
   const handleAuth = async () => {
     const cleanEmail = email.trim().toLowerCase();
@@ -50,61 +29,25 @@ export const AuthScreen = () => {
 
     setLoading(true);
     try {
+      // Remove any legacy plaintext credentials stored by older app versions
+      await SecureStore.deleteItemAsync('jejakbaca_user_credentials').catch(() => {});
+
       if (isSignUp) {
-        // Attempt Supabase sign up
-        let supabaseUserId: string | undefined;
-        try {
-          const { data } = await supabase.auth.signUp({ 
-            email: cleanEmail, 
-            password: cleanPassword 
-          });
-          supabaseUserId = data?.user?.id;
-        } catch {
-          // If remote fails, fallback gracefully
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password: cleanPassword,
+        });
+        if (error) throw error;
+        if (data?.user && !data.session) {
+          Alert.alert('Check your email', 'Please verify your email address before signing in.');
+          setIsSignUp(false);
         }
-
-        // Save credential locally
-        await saveCredential(cleanEmail, cleanPassword);
-
-        // Auto-login immediately without requiring email verification!
-        await setUserDirectly(cleanEmail, supabaseUserId);
       } else {
-        // Attempt Sign In
-        let signedIn = false;
-
-        // 1. Try Supabase
-        try {
-          const { data, error } = await supabase.auth.signInWithPassword({ 
-            email: cleanEmail, 
-            password: cleanPassword 
-          });
-          if (!error && data?.user) {
-            signedIn = true;
-            await setUserDirectly(cleanEmail, data.user.id);
-          }
-        } catch {
-          // Supabase unconfirmed or failed
-        }
-
-        // 2. If Supabase blocked due to unconfirmed email, check local credentials
-        if (!signedIn) {
-          const creds = await getSavedCredentials();
-          const savedPw = creds[cleanEmail];
-
-          if (savedPw) {
-            if (savedPw === cleanPassword) {
-              await setUserDirectly(cleanEmail);
-              signedIn = true;
-            } else {
-              throw new Error('Incorrect password for ' + cleanEmail);
-            }
-          } else {
-            // First time sign-in on this device with this email: auto-register & login
-            await saveCredential(cleanEmail, cleanPassword);
-            await setUserDirectly(cleanEmail);
-            signedIn = true;
-          }
-        }
+        const { error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password: cleanPassword,
+        });
+        if (error) throw error;
       }
     } catch (err: any) {
       Alert.alert('Login Failed', err.message || 'Please check your email and password');

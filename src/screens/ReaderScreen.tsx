@@ -415,12 +415,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ book, onBack }) => {
           ref={webViewRef}
           source={{ html: htmlContent, baseUrl: 'https://localhost' }}
           style={styles.webview}
-          originWhitelist={['*']}
+          originWhitelist={['https://localhost', 'https://cdnjs.cloudflare.com', 'about:blank']}
           javaScriptEnabled
           domStorageEnabled
-          allowFileAccess
-          allowUniversalAccessFromFileURLs
-          mixedContentMode="always"
           onLoadEnd={() => {
             setTimeout(() => {
               sendPdfToWebView();

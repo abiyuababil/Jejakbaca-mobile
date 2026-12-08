@@ -9,11 +9,9 @@ interface AuthContextType {
   loading: boolean;
   signOut: () => Promise<void>;
   signInAsGuest: () => void;
-  setUserDirectly: (email: string, id?: string) => Promise<void>;
 }
 
-const ACTIVE_USER_KEY = 'jejakbaca_active_user';
-const USERS_STORE_KEY = 'jejakbaca_registered_users';
+const GUEST_USER_KEY = 'jejakbaca_guest_mode';
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
@@ -21,7 +19,6 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   signOut: async () => {},
   signInAsGuest: () => {},
-  setUserDirectly: async () => {},
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -40,13 +37,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // 2. Otherwise check saved local user (bypasses Supabase email confirmation block)
-      const savedUserJson = await SecureStore.getItemAsync(ACTIVE_USER_KEY);
-      if (savedUserJson) {
-        try {
-          const parsed = JSON.parse(savedUserJson);
-          setUser(parsed);
-        } catch {}
+      // 2. Otherwise check explicit offline guest mode
+      const isGuest = await SecureStore.getItemAsync(GUEST_USER_KEY);
+      if (isGuest === 'true') {
+        setUser({
+          id: 'guest-reader-001',
+          email: 'guest@jejakbaca.app',
+          user_metadata: { full_name: 'Guest Reader' },
+          aud: 'offline',
+          created_at: new Date().toISOString(),
+        } as any);
       }
       setLoading(false);
     };
@@ -63,31 +63,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => subscription.unsubscribe();
   }, []);
 
-  const setUserDirectly = async (email: string, id?: string) => {
-    const userObj: any = {
-      id: id || 'user_' + email.replace(/[^a-zA-Z0-9]/g, '_'),
-      email: email,
-      user_metadata: { full_name: email.split('@')[0] },
-      aud: 'authenticated',
-      created_at: new Date().toISOString(),
-    };
-    await SecureStore.setItemAsync(ACTIVE_USER_KEY, JSON.stringify(userObj));
-    setUser(userObj);
-  };
-
   const signInAsGuest = async () => {
-    await setUserDirectly('guest@jejakbaca.app', 'guest-reader-001');
+    await SecureStore.setItemAsync(GUEST_USER_KEY, 'true');
+    setUser({
+      id: 'guest-reader-001',
+      email: 'guest@jejakbaca.app',
+      user_metadata: { full_name: 'Guest Reader' },
+      aud: 'offline',
+      created_at: new Date().toISOString(),
+    } as any);
   };
 
   const signOut = async () => {
-    await SecureStore.deleteItemAsync(ACTIVE_USER_KEY);
+    await SecureStore.deleteItemAsync(GUEST_USER_KEY);
     await supabase.auth.signOut();
     setUser(null);
     setSession(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, session, loading, signOut, signInAsGuest, setUserDirectly }}>
+    <AuthContext.Provider value={{ user, session, loading, signOut, signInAsGuest }}>
       {children}
     </AuthContext.Provider>
   );

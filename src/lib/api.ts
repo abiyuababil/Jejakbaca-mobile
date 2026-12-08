@@ -102,29 +102,38 @@ export const api = {
     // 1. Try uploading PDF to Supabase Storage if file is local & internet is available
     if (params.pdf_url && (params.pdf_url.startsWith('file://') || params.pdf_url.startsWith('content://'))) {
       try {
-        const base64 = await FileSystem.readAsStringAsync(params.pdf_url, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
-        const binaryString = atob(base64);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
+        const info = await FileSystem.getInfoAsync(params.pdf_url);
+        const MAX_PDF_BYTES = 50 * 1024 * 1024; // 50 MB
+        if (info.exists && 'size' in info && typeof info.size === 'number' && info.size > MAX_PDF_BYTES) {
+          throw new Error('PDF file exceeds 50 MB limit');
         }
 
-        const fileName = `${Date.now()}_${params.title.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
-        const { data: uploadData, error: uploadErr } = await supabase.storage
-          .from('book-pdfs')
-          .upload(fileName, bytes.buffer, {
-            contentType: 'application/pdf',
-            upsert: true,
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          const base64 = await FileSystem.readAsStringAsync(params.pdf_url, {
+            encoding: FileSystem.EncodingType.Base64,
           });
+          const binaryString = atob(base64);
+          const bytes = new Uint8Array(binaryString.length);
+          for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+          }
 
-        if (!uploadErr && uploadData?.path) {
-          const { data: publicUrlData } = supabase.storage
+          const fileName = `${user.id}/${Date.now()}_${params.title.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
+          const { data: uploadData, error: uploadErr } = await supabase.storage
             .from('book-pdfs')
-            .getPublicUrl(uploadData.path);
-          if (publicUrlData?.publicUrl) {
-            finalPdfUrl = publicUrlData.publicUrl;
+            .upload(fileName, bytes.buffer, {
+              contentType: 'application/pdf',
+              upsert: false,
+            });
+
+          if (!uploadErr && uploadData?.path) {
+            const { data: publicUrlData } = supabase.storage
+              .from('book-pdfs')
+              .getPublicUrl(uploadData.path);
+            if (publicUrlData?.publicUrl) {
+              finalPdfUrl = publicUrlData.publicUrl;
+            }
           }
         }
       } catch (err) {
@@ -198,7 +207,10 @@ export const api = {
 
   async deleteBook(bookId: string): Promise<void> {
     try {
-      await supabase.from('books').delete().eq('id', bookId);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        await supabase.from('books').delete().eq('id', bookId).eq('user_id', user.id);
+      }
     } catch {}
     const local = await getLocalData(LOCAL_BOOKS_KEY);
     await saveLocalData(LOCAL_BOOKS_KEY, local.filter(b => b.id !== bookId));
@@ -206,7 +218,10 @@ export const api = {
 
   async toggleFavorite(bookId: string, isFavorite: boolean): Promise<void> {
     try {
-      await supabase.from('books').update({ is_favorite: isFavorite }).eq('id', bookId);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        await supabase.from('books').update({ is_favorite: isFavorite }).eq('id', bookId).eq('user_id', user.id);
+      }
     } catch {}
     const local = await getLocalData(LOCAL_BOOKS_KEY);
     await saveLocalData(
@@ -223,7 +238,7 @@ export const api = {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        await supabase.from('books').update({ cover_url: coverUrl }).eq('id', bookId);
+        await supabase.from('books').update({ cover_url: coverUrl }).eq('id', bookId).eq('user_id', user.id);
       }
     } catch {}
   },
@@ -270,18 +285,22 @@ export const api = {
   // Comments (Offline-first)
   async getComments(bookId: string, pageNumber?: number): Promise<PageComment[]> {
     try {
-      let query = supabase
-        .from('page_comments')
-        .select('*')
-        .eq('book_id', bookId)
-        .order('created_at', { ascending: false });
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        let query = supabase
+          .from('page_comments')
+          .select('*')
+          .eq('book_id', bookId)
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false });
 
-      if (pageNumber !== undefined) {
-        query = query.eq('page_number', pageNumber);
+        if (pageNumber !== undefined) {
+          query = query.eq('page_number', pageNumber);
+        }
+
+        const { data } = await query;
+        if (data && data.length > 0) return data;
       }
-
-      const { data } = await query;
-      if (data && data.length > 0) return data;
     } catch {}
 
     const local = await getLocalData(LOCAL_COMMENTS_KEY);
@@ -327,7 +346,10 @@ export const api = {
 
   async deleteComment(commentId: string): Promise<void> {
     try {
-      await supabase.from('page_comments').delete().eq('id', commentId);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        await supabase.from('page_comments').delete().eq('id', commentId).eq('user_id', user.id);
+      }
     } catch {}
     const local = await getLocalData(LOCAL_COMMENTS_KEY);
     await saveLocalData(LOCAL_COMMENTS_KEY, local.filter((c: any) => c.id !== commentId));
