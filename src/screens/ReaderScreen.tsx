@@ -158,7 +158,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   }, [isActive]);
 
   const flushSession = () => {
-    if (readingModeRef.current === 'scroll') {
+    if (readingModeRef.current === 'scroll' || readingModeRef.current === 'ebook') {
       api.saveBookReaderPrefs(book.id, {
         lastScrollPage: currentPageRef.current,
         lastScrollRatio: savedScrollRatioRef.current,
@@ -424,7 +424,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
 
       // Determine target page immediately from book props + per-book prefs (no network wait!)
       let resolvedPage = currentPageRef.current;
-      if (resolvedMode === 'scroll' && bookPrefs.lastScrollPage && bookPrefs.lastScrollPage >= 1) {
+      if ((resolvedMode === 'scroll' || resolvedMode === 'ebook') && bookPrefs.lastScrollPage && bookPrefs.lastScrollPage >= 1) {
         resolvedPage = bookPrefs.lastScrollPage;
       } else if (!bookPrefs.lastScrollPage) {
         const latestProgress = await api.getProgress(book.id);
@@ -579,7 +579,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     setManualPageInput(String(safePage));
     savedScrollRatioRef.current = 0;
 
-    if (readingModeRef.current === 'scroll') {
+    if (readingModeRef.current === 'scroll' || readingModeRef.current === 'ebook') {
       api.saveBookReaderPrefs(book.id, {
         lastScrollPage: safePage,
         lastScrollRatio: 0,
@@ -679,31 +679,40 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         body.dark-pdf .page-slot canvas {
           filter: invert(0.92) hue-rotate(180deg);
         }
-        /* ─── EBOOK REFLOWABLE TEXT MODE ────────────────────────────── */
+        /* ─── EBOOK CONTINUOUS SCROLL MODE ───────────────────────────── */
         #ebook-container {
           display: none;
           width: 100%;
           min-height: 100vh;
           padding-top: ${Math.max(insets.top, 28) + 64}px;
           padding-bottom: ${Math.max(insets.bottom, 20) + 92}px;
-          padding-left: 24px;
-          padding-right: 24px;
+          padding-left: 22px;
+          padding-right: 22px;
           transition: background-color 0.2s ease, color 0.2s ease;
         }
         #ebook-inner {
           max-width: 680px;
           margin: 0 auto;
         }
-        #ebook-page-label {
+        .ebook-page {
+          min-height: 180px;
+          padding-bottom: 20px;
+          margin-bottom: 22px;
+          border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+        }
+        .ebook-page:last-child {
+          border-bottom: none;
+        }
+        .ebook-page-label {
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           font-size: 11px;
           font-weight: 700;
           letter-spacing: 0.8px;
           text-transform: uppercase;
-          opacity: 0.55;
-          margin-bottom: 18px;
+          opacity: 0.45;
+          margin-bottom: 14px;
         }
-        #ebook-content {
+        .ebook-body {
           font-size: 18px;
           line-height: 1.78;
           letter-spacing: 0.01em;
@@ -711,10 +720,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           text-align: left;
           font-family: Georgia, "Times New Roman", serif;
         }
-        #ebook-content p {
-          margin-bottom: 1.05em;
+        .ebook-body p {
+          margin-bottom: 1.0em;
         }
-        #ebook-content.ebook-sans {
+        #ebook-inner.ebook-sans .ebook-body {
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           line-height: 1.72;
         }
@@ -722,14 +731,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         body.ebook-sepia { background-color: #f4ecd8; color: #2c2219; }
         body.ebook-light { background-color: #fafafa; color: #18181b; }
         .ebook-empty {
-          padding: 36px 20px;
-          border-radius: 14px;
-          border: 1px dashed rgba(128, 128, 128, 0.35);
+          padding: 24px 16px;
+          border-radius: 12px;
+          border: 1px dashed rgba(128, 128, 128, 0.3);
           text-align: center;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-          font-size: 14px;
+          font-size: 13px;
           line-height: 1.6;
-          opacity: 0.85;
+          opacity: 0.78;
         }
       </style>
     </head>
@@ -739,10 +748,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       </div>
       <div id="scroll-container"></div>
       <div id="ebook-container">
-        <div id="ebook-inner">
-          <div id="ebook-page-label">Page 1</div>
-          <div id="ebook-content"></div>
-        </div>
+        <div id="ebook-inner"></div>
       </div>
       <script>
         let pdfInstance = null;
@@ -759,6 +765,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         let scrollObserver = null;
         let renderedScrollPages = new Set();
         let renderingScrollPages = new Set();
+        let ebookObserver = null;
+        let renderedEbookPages = new Set();
+        let renderingEbookPages = new Set();
         let pageBitmapCache = new Map();
         let ebookTextCache = new Map();
         let pdfByteChunks = [];
@@ -766,8 +775,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         const stage = document.getElementById('stage');
         const scrollContainer = document.getElementById('scroll-container');
         const ebookContainer = document.getElementById('ebook-container');
-        const ebookPageLabel = document.getElementById('ebook-page-label');
-        const ebookContent = document.getElementById('ebook-content');
+        const ebookInner = document.getElementById('ebook-inner');
         const canvas = document.getElementById('pdf-canvas');
         const ctx = canvas.getContext('2d', { alpha: false });
 
@@ -858,9 +866,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           if (theme) currentEbookTheme = theme;
           if (font) currentEbookFont = font;
 
-          ebookContent.style.fontSize = currentEbookSize + 'px';
-          if (currentEbookFont === 'sans') ebookContent.classList.add('ebook-sans');
-          else ebookContent.classList.remove('ebook-sans');
+          const bodies = ebookInner.querySelectorAll('.ebook-body');
+          for (let i = 0; i < bodies.length; i++) {
+            bodies[i].style.fontSize = currentEbookSize + 'px';
+          }
+          if (currentEbookFont === 'sans') ebookInner.classList.add('ebook-sans');
+          else ebookInner.classList.remove('ebook-sans');
 
           document.body.classList.remove('ebook-dark', 'ebook-sepia', 'ebook-light');
           if (currentReadingMode === 'ebook') {
@@ -883,17 +894,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           document.body.classList.remove('ebook-dark', 'ebook-sepia', 'ebook-light');
           if (!pdfInstance) return;
           if (mode === 'scroll') {
-            ebookContainer.style.display = 'none';
+            teardownEbookView();
             buildScrollView(activePage, savedScrollRatio);
           } else if (mode === 'ebook') {
             teardownScrollView();
             stage.style.display = 'none';
-            ebookContainer.style.display = 'block';
-            window.setEbookStyle(currentEbookSize, currentEbookTheme, currentEbookFont);
-            renderEbookPage(activePage);
+            buildEbookScrollView(activePage, savedScrollRatio);
           } else {
             teardownScrollView();
-            ebookContainer.style.display = 'none';
+            teardownEbookView();
             stage.style.display = 'flex';
             renderPage(activePage);
           }
@@ -931,8 +940,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               renderScrollSlot(slot, num);
             }
           } else if (currentReadingMode === 'ebook') {
-            window.scrollTo({ top: 0, behavior: 'auto' });
-            renderEbookPage(num);
+            if (num === 1) {
+              window.scrollTo({ top: 0, behavior: 'auto' });
+            }
+            const sec = ebookInner.querySelector('.ebook-page[data-page="' + num + '"]');
+            if (sec) {
+              if (num > 1) sec.scrollIntoView({ behavior: 'auto', block: 'start' });
+              renderEbookSlot(sec, num);
+            }
           } else {
             renderPage(num);
           }
@@ -957,8 +972,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           const dy = e.changedTouches[0].clientY - touchStartY;
           const dt = Date.now() - touchStartTime;
 
-          if (currentReadingMode === 'page' || currentReadingMode === 'ebook') {
-            const isZoomedIn = currentReadingMode === 'page' && document.documentElement.scrollWidth > window.innerWidth + 16;
+          if (currentReadingMode === 'page') {
+            const isZoomedIn = document.documentElement.scrollWidth > window.innerWidth + 16;
             if (!isZoomedIn && dt < 450 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
               if (dx < 0) post({ type: 'SWIPE_NEXT' });
               else post({ type: 'SWIPE_PREV' });
@@ -1167,13 +1182,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         let scrollTicking = false;
         let lastPostedRatio = -1;
         window.addEventListener('scroll', function() {
-          if (currentReadingMode !== 'scroll' || isRestoringScroll || scrollTicking) return;
+          if ((currentReadingMode !== 'scroll' && currentReadingMode !== 'ebook') || isRestoringScroll || scrollTicking) return;
           scrollTicking = true;
           requestAnimationFrame(function() {
             scrollTicking = false;
             const scrollY = window.scrollY || 0;
             const midY = window.innerHeight * 0.35;
-            const slots = scrollContainer.querySelectorAll('.page-slot');
+            const selector = currentReadingMode === 'ebook' ? '.ebook-page' : '.page-slot';
+            const rootEl = currentReadingMode === 'ebook' ? ebookInner : scrollContainer;
+            const slots = rootEl.querySelectorAll(selector);
             let closestPage = activePage;
             let bestDist = Infinity;
             let activeSlot = null;
@@ -1198,8 +1215,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               activePage = closestPage;
               lastPostedRatio = ratio;
               post({ type: 'SCROLL_PAGE_CHANGED', page: closestPage, ratio: ratio });
-              releaseDistantScrollCanvases(closestPage);
-              scheduleScrollWarmup(closestPage);
+              if (currentReadingMode === 'scroll') {
+                releaseDistantScrollCanvases(closestPage);
+                scheduleScrollWarmup(closestPage);
+              }
             } else if (Math.abs(ratio - lastPostedRatio) >= 0.03) {
               lastPostedRatio = ratio;
               post({ type: 'SCROLL_POSITION', page: closestPage, ratio: ratio });
@@ -1325,70 +1344,124 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           });
         }
 
-        // ─── EBOOK TEXT EXTRACTION ENGINE ──────────────────────────────
+        // ─── EBOOK CONTINUOUS SCROLL & CLEAN TEXT EXTRACTION ENGINE ───
         function escapeHtml(str) {
           return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         }
 
-        function extractParagraphsFromTextContent(textContent) {
+        function cleanLineArtifacts(text) {
+          // Strip raw URLs (http/https/www) that come from PDF link annotations or web footers
+          let cleaned = text.replace(/https?:\/\/\S+/gi, '').replace(/\bwww\.\S+/gi, '');
+          // Strip leftover empty brackets or trailing "Link:" / "Source:" prefixes when URL was removed
+          cleaned = cleaned.replace(/\(\s*\)|\[\s*\]/g, '').replace(/\s+/g, ' ').trim();
+          if (/^(link|url|source|sumber|read more|visit|click here)\s*[:\-–]?$/i.test(cleaned)) {
+            return '';
+          }
+          return cleaned;
+        }
+
+        function extractParagraphsFromTextContent(textContent, pageHeight) {
           const items = (textContent && textContent.items) || [];
           const spans = [];
           for (let i = 0; i < items.length; i++) {
             const it = items[i];
-            if (!it || !it.str || !it.str.trim()) continue;
+            if (!it || typeof it.str !== 'string') continue;
+            const rawStr = it.str;
+            if (!rawStr.trim() && !it.hasEOL) continue;
             const tr = it.transform || [1, 0, 0, 1, 0, 0];
+            const h = Math.abs(it.height || Math.hypot(tr[2], tr[3]) || 12);
+            const w = Math.abs(it.width || 0);
             spans.push({
-              text: it.str,
+              text: rawStr,
               x: tr[4],
               y: tr[5],
-              h: Math.abs(it.height || tr[3] || 12)
+              w: w,
+              h: h > 0 ? h : 12,
+              hasEOL: !!it.hasEOL
             });
           }
           if (spans.length === 0) return [];
 
-          // Sort top-to-bottom (descending PDF y), then left-to-right (ascending x)
+          // 1. Strict transitive sort by numeric Y descending (top-to-bottom)
           spans.sort(function(a, b) {
-            const dy = b.y - a.y;
-            const tol = Math.max(4, Math.min(a.h, b.h) * 0.45);
-            if (Math.abs(dy) > tol) return dy;
-            return a.x - b.x;
+            return b.y - a.y;
           });
 
-          const lines = [];
-          let curLine = null;
-          for (let i = 0; i < spans.length; i++) {
+          // 2. Cluster into visual lines using running anchorY, then sort strictly by X within each line
+          const rawLines = [];
+          let curCluster = [spans[0]];
+          let anchorY = spans[0].y;
+          let anchorH = spans[0].h;
+
+          for (let i = 1; i < spans.length; i++) {
             const s = spans[i];
-            if (!curLine) {
-              curLine = { y: s.y, h: s.h, text: s.text };
-              continue;
-            }
-            const tol = Math.max(4, Math.min(curLine.h, s.h) * 0.45);
-            if (Math.abs(s.y - curLine.y) <= tol) {
-              curLine.text += ' ' + s.text;
+            const tol = Math.max(4, Math.min(anchorH, s.h) * 0.5);
+            if (Math.abs(s.y - anchorY) <= tol) {
+              curCluster.push(s);
             } else {
-              lines.push(curLine);
-              curLine = { y: s.y, h: s.h, text: s.text };
+              rawLines.push({ y: anchorY, h: anchorH, spans: curCluster });
+              curCluster = [s];
+              anchorY = s.y;
+              anchorH = s.h;
             }
           }
-          if (curLine) lines.push(curLine);
+          if (curCluster.length > 0) {
+            rawLines.push({ y: anchorY, h: anchorH, spans: curCluster });
+          }
 
+          const lines = [];
+          const topMargin = pageHeight ? pageHeight * 0.935 : Infinity;
+          const bottomMargin = pageHeight ? pageHeight * 0.065 : -Infinity;
+
+          for (let i = 0; i < rawLines.length; i++) {
+            const ln = rawLines[i];
+            ln.spans.sort(function(a, b) { return a.x - b.x; });
+
+            let lineText = '';
+            for (let j = 0; j < ln.spans.length; j++) {
+              const sp = ln.spans[j];
+              const chunk = sp.text;
+              if (!chunk) continue;
+              if (j === 0) {
+                lineText = chunk;
+              } else {
+                const prev = ln.spans[j - 1];
+                const gapX = sp.x - (prev.x + prev.w);
+                const needsSpace = gapX > Math.max(1.5, ln.h * 0.14) &&
+                  !lineText.endsWith(' ') && !chunk.startsWith(' ');
+                lineText += (needsSpace ? ' ' : '') + chunk;
+              }
+            }
+
+            lineText = cleanLineArtifacts(lineText);
+            if (!lineText) continue;
+
+            // Filter running header/footer page numbers & short margin noise
+            if (ln.y > topMargin || ln.y < bottomMargin) {
+              if (/^\d{1,4}$/.test(lineText) || /^page\s+\d+(\s*(of|\/)\s*\d+)?$/i.test(lineText)) {
+                continue;
+              }
+            }
+
+            lines.push({ y: ln.y, h: ln.h, text: lineText });
+          }
+
+          // 3. Reconstruct full paragraphs without dropping words
           const paragraphs = [];
           let curPara = '';
           for (let i = 0; i < lines.length; i++) {
-            const lineText = lines[i].text.replace(/\s+/g, ' ').trim();
-            if (!lineText) continue;
-
+            const lineText = lines[i].text;
             if (i > 0) {
               const gap = lines[i - 1].y - lines[i].y;
               const avgH = (lines[i - 1].h + lines[i].h) / 2 || 12;
-              if (gap > avgH * 1.55) {
+              if (gap > avgH * 1.65) {
                 if (curPara) paragraphs.push(curPara.trim());
                 curPara = lineText;
                 continue;
               }
             }
 
-            if (curPara.endsWith('-')) {
+            if (curPara.endsWith('-') && !curPara.endsWith(' -')) {
               curPara = curPara.slice(0, -1) + lineText;
             } else if (curPara) {
               curPara += ' ' + lineText;
@@ -1400,49 +1473,117 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           return paragraphs;
         }
 
-        function prefetchEbookPage(num) {
-          if (!pdfInstance || num < 1 || num > pdfInstance.numPages || ebookTextCache.has(num)) return;
-          pdfInstance.getPage(num).then(function(page) {
-            return page.getTextContent();
-          }).then(function(tc) {
-            ebookTextCache.set(num, extractParagraphsFromTextContent(tc));
-          }).catch(function() {});
+        function teardownEbookView() {
+          if (ebookObserver) {
+            ebookObserver.disconnect();
+            ebookObserver = null;
+          }
+          renderedEbookPages.clear();
+          renderingEbookPages.clear();
+          ebookInner.innerHTML = '';
+          ebookContainer.style.display = 'none';
         }
 
-        function renderEbookPage(num) {
-          if (!pdfInstance) return;
-          ebookPageLabel.innerText = 'Page ' + num + ' of ' + pdfInstance.numPages;
+        function renderEbookSlot(sec, num) {
+          if (!pdfInstance || renderedEbookPages.has(num) || renderingEbookPages.has(num)) return;
+          renderingEbookPages.add(num);
+
+          const bodyEl = sec.querySelector('.ebook-body');
+          const applyParas = function(paras) {
+            renderingEbookPages.delete(num);
+            if (!sec.isConnected) return;
+            renderedEbookPages.add(num);
+            if (paras.length === 0) {
+              bodyEl.innerHTML = '<div class="ebook-empty">Image / scanned page with no selectable text. Switch to <b>Page</b> or <b>Webtoon</b> to view original layout.</div>';
+            } else {
+              bodyEl.innerHTML = paras.map(function(p) { return '<p>' + escapeHtml(p) + '</p>'; }).join('');
+            }
+            if (num === activePage) post({ type: 'RENDER_SUCCESS', page: num });
+          };
 
           const cached = ebookTextCache.get(num);
           if (cached) {
-            if (cached.length === 0) {
-              ebookContent.innerHTML = '<div class="ebook-empty">This page appears to be an image or scanned page with no selectable text.<br/><br/>Switch to <b>Page</b> or <b>Webtoon</b> mode in Display Options to view it.</div>';
-            } else {
-              ebookContent.innerHTML = cached.map(function(p) { return '<p>' + escapeHtml(p) + '</p>'; }).join('');
-            }
-            post({ type: 'RENDER_SUCCESS', page: num });
-            prefetchEbookPage(num + 1);
-            prefetchEbookPage(num - 1);
+            applyParas(cached);
             return;
           }
 
-          ebookContent.innerHTML = '<div class="ebook-empty" style="border:none;">Extracting text...</div>';
           pdfInstance.getPage(num).then(function(page) {
-            return page.getTextContent();
-          }).then(function(tc) {
-            const paras = extractParagraphsFromTextContent(tc);
-            ebookTextCache.set(num, paras);
-            if (activePage !== num || currentReadingMode !== 'ebook') return;
-            if (paras.length === 0) {
-              ebookContent.innerHTML = '<div class="ebook-empty">This page appears to be an image or scanned page with no selectable text.<br/><br/>Switch to <b>Page</b> or <b>Webtoon</b> mode in Display Options to view it.</div>';
-            } else {
-              ebookContent.innerHTML = paras.map(function(p) { return '<p>' + escapeHtml(p) + '</p>'; }).join('');
-            }
-            post({ type: 'RENDER_SUCCESS', page: num });
-            prefetchEbookPage(num + 1);
-            prefetchEbookPage(num - 1);
-          }).catch(function(err) {
-            post({ type: 'RENDER_ERROR', message: err ? err.message : 'Failed to extract text' });
+            const vp = page.getViewport({ scale: 1.0 });
+            return page.getTextContent().then(function(tc) {
+              const paras = extractParagraphsFromTextContent(tc, vp.height);
+              ebookTextCache.set(num, paras);
+              applyParas(paras);
+            });
+          }).catch(function() {
+            renderingEbookPages.delete(num);
+          });
+        }
+
+        function buildEbookScrollView(targetPage, restoreRatio) {
+          if (!pdfInstance) return;
+          teardownEbookView();
+          ebookContainer.style.display = 'block';
+          isRestoringScroll = true;
+          window.setEbookStyle(currentEbookSize, currentEbookTheme, currentEbookFont);
+
+          const frag = document.createDocumentFragment();
+          for (let i = 1; i <= pdfInstance.numPages; i++) {
+            const sec = document.createElement('section');
+            sec.className = 'ebook-page';
+            sec.dataset.page = String(i);
+
+            const label = document.createElement('div');
+            label.className = 'ebook-page-label';
+            label.innerText = 'Page ' + i + ' / ' + pdfInstance.numPages;
+
+            const body = document.createElement('div');
+            body.className = 'ebook-body';
+            body.style.fontSize = currentEbookSize + 'px';
+            body.innerHTML = '<div class="ebook-empty" style="border:none;">Loading text...</div>';
+
+            sec.appendChild(label);
+            sec.appendChild(body);
+            frag.appendChild(sec);
+          }
+          ebookInner.appendChild(frag);
+
+          ebookObserver = new IntersectionObserver(function(entries) {
+            entries.forEach(function(entry) {
+              if (entry.isIntersecting) {
+                const p = parseInt(entry.target.dataset.page, 10);
+                renderEbookSlot(entry.target, p);
+              }
+            });
+          }, { rootMargin: '900px 0px' });
+
+          const sections = ebookInner.querySelectorAll('.ebook-page');
+          sections.forEach(function(s) { ebookObserver.observe(s); });
+
+          const ratio = typeof restoreRatio === 'number' ? Math.max(0, Math.min(0.98, restoreRatio)) : 0;
+          const startSec = ebookInner.querySelector('.ebook-page[data-page="' + targetPage + '"]');
+
+          requestAnimationFrame(function() {
+            requestAnimationFrame(function() {
+              if (startSec) {
+                renderEbookSlot(startSec, targetPage);
+                if (targetPage + 1 <= pdfInstance.numPages) {
+                  const nextSec = ebookInner.querySelector('.ebook-page[data-page="' + (targetPage + 1) + '"]');
+                  if (nextSec) renderEbookSlot(nextSec, targetPage + 1);
+                }
+                if (targetPage - 1 >= 1) {
+                  const prevSec = ebookInner.querySelector('.ebook-page[data-page="' + (targetPage - 1) + '"]');
+                  if (prevSec) renderEbookSlot(prevSec, targetPage - 1);
+                }
+                if (targetPage === 1 && ratio < 0.02) {
+                  window.scrollTo(0, 0);
+                } else {
+                  const targetY = Math.max(0, startSec.offsetTop + Math.round(startSec.offsetHeight * ratio));
+                  window.scrollTo(0, targetY);
+                }
+              }
+              setTimeout(function() { isRestoringScroll = false; }, 250);
+              post({ type: 'RENDER_SUCCESS', page: targetPage });
+            });
           });
         }
 
@@ -1457,16 +1598,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             const safePage = Math.max(1, Math.min(targetPage || activePage || 1, pdf.numPages));
             activePage = safePage;
             if (currentReadingMode === 'scroll') {
-              ebookContainer.style.display = 'none';
+              teardownEbookView();
               buildScrollView(safePage, savedScrollRatio);
             } else if (currentReadingMode === 'ebook') {
               teardownScrollView();
               stage.style.display = 'none';
-              ebookContainer.style.display = 'block';
-              window.setEbookStyle(currentEbookSize, currentEbookTheme, currentEbookFont);
-              renderEbookPage(safePage);
+              buildEbookScrollView(safePage, savedScrollRatio);
             } else {
-              ebookContainer.style.display = 'none';
+              teardownEbookView();
               renderPage(safePage);
             }
           }).catch(function(err) {
