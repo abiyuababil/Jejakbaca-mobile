@@ -1,27 +1,50 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, RefreshControl, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  TextInput,
+  TouchableOpacity,
+  RefreshControl,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Book } from '../types';
 import { api } from '../lib/api';
 import { colors, radius, spacing } from '../lib/theme';
 import { BookCard } from '../components/BookCard';
 import { UploadModal } from '../components/UploadModal';
+import { EditBookModal } from '../components/EditBookModal';
+import { ExternalSearchModal } from '../components/ExternalSearchModal';
+import { ReviewModal } from '../components/ReviewModal';
+import { useDialog } from '../components/AppDialog';
 import { useAuth } from '../hooks/useAuth';
 import { Ionicons } from '@expo/vector-icons';
 
 interface LibraryScreenProps {
+  refreshSignal?: number;
   onOpenBook: (book: Book) => void;
   onOpenStats: () => void;
 }
 
-export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpenStats }) => {
+export const LibraryScreen: React.FC<LibraryScreenProps> = ({
+  refreshSignal = 0,
+  onOpenBook,
+  onOpenStats,
+}) => {
   const { signOut, user } = useAuth();
+  const { showDialog, showActionSheet, showToast } = useDialog();
   const [books, setBooks] = useState<Book[]>([]);
   const [filteredBooks, setFilteredBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'reading' | 'completed' | 'favorite'>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+
   const [uploadVisible, setUploadVisible] = useState(false);
+  const [externalSearchVisible, setExternalSearchVisible] = useState(false);
+  const [editingBook, setEditingBook] = useState<Book | null>(null);
+  const [reviewingBook, setReviewingBook] = useState<Book | null>(null);
 
   const fetchBooks = async () => {
     setLoading(true);
@@ -37,12 +60,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
 
   useEffect(() => {
     fetchBooks();
-  }, []);
+  }, [refreshSignal]);
 
   useEffect(() => {
     let result = [...books];
 
-    // Filter by tab
     if (filter === 'reading') {
       result = result.filter((b) => {
         const prog = b.reading_progress?.[0];
@@ -57,11 +79,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
       result = result.filter((b) => b.is_favorite);
     }
 
-    // Filter by search query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      result = result.filter((b) => 
-        b.title.toLowerCase().includes(q) || (b.author && b.author.toLowerCase().includes(q))
+      result = result.filter(
+        (b) =>
+          b.title.toLowerCase().includes(q) || (b.author && b.author.toLowerCase().includes(q))
       );
     }
 
@@ -70,33 +92,62 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
 
   const handleToggleFavorite = async (book: Book) => {
     try {
-      await api.toggleFavorite(book.id, !book.is_favorite);
-      setBooks(books.map((b) => (b.id === book.id ? { ...b, is_favorite: !b.is_favorite } : b)));
-    } catch (err) {
-      Alert.alert('Error', 'Failed to toggle favorite');
+      const next = !book.is_favorite;
+      await api.toggleFavorite(book.id, next);
+      setBooks(books.map((b) => (b.id === book.id ? { ...b, is_favorite: next } : b)));
+      showToast(next ? 'Added to favorites' : 'Removed from favorites');
+    } catch {
+      showDialog({ title: 'Error', message: 'Failed to update favorite.', variant: 'error' });
     }
   };
 
-  const handleMorePress = (book: Book) => {
-    Alert.alert(
-      book.title,
-      'Choose an action',
-      [
+  const confirmDeleteBook = (book: Book) => {
+    showDialog({
+      title: 'Delete Book',
+      message: `Are you sure you want to delete "${book.title}"? Reading progress and notes will also be removed.`,
+      variant: 'warning',
+      actions: [
+        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete Book',
+          text: 'Delete',
           style: 'destructive',
           onPress: async () => {
             try {
               await api.deleteBook(book.id);
-              setBooks(books.filter((b) => b.id !== book.id));
-            } catch (err) {
-              Alert.alert('Error', 'Failed to delete book');
+              setBooks((prev) => prev.filter((b) => b.id !== book.id));
+              showToast('Book deleted');
+            } catch {
+              showDialog({ title: 'Error', message: 'Failed to delete book.', variant: 'error' });
             }
           },
         },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
+      ],
+    });
+  };
+
+  const handleMorePress = (book: Book) => {
+    showActionSheet({
+      title: book.title,
+      subtitle: book.author || 'Unknown Author',
+      options: [
+        {
+          text: 'Edit Book Info',
+          icon: 'create-outline',
+          onPress: () => setEditingBook(book),
+        },
+        {
+          text: 'Rate & Review',
+          icon: 'star-outline',
+          onPress: () => setReviewingBook(book),
+        },
+        {
+          text: 'Delete Book',
+          icon: 'trash-outline',
+          style: 'destructive',
+          onPress: () => confirmDeleteBook(book),
+        },
+      ],
+    });
   };
 
   return (
@@ -104,18 +155,44 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
       <View style={styles.container}>
         {/* Header */}
         <View style={styles.header}>
-          <View>
-            <Text style={styles.logoText}>Jejak<Text style={{ color: colors.primary }}>Baca</Text></Text>
-            <Text style={styles.welcomeText}>{user?.email?.split('@')[0] || 'Reader'}</Text>
+          <View style={styles.brandRow}>
+            <View style={styles.brandIconBox}>
+              <Ionicons name="book-outline" size={18} color="#18181b" />
+            </View>
+            <View>
+              <Text style={styles.logoText}>
+                Jejak<Text style={{ color: '#f4a261' }}>Baca</Text>
+              </Text>
+              <Text style={styles.welcomeText}>{user?.email?.split('@')[0] || 'Reader'}</Text>
+            </View>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.iconBtn} onPress={onOpenStats}>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={() => setExternalSearchVisible(true)}
+              accessibilityLabel="Discover external books"
+            >
+              <Ionicons name="globe-outline" size={20} color={colors.text} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={onOpenStats}
+              accessibilityLabel="Reading statistics"
+            >
               <Ionicons name="bar-chart-outline" size={20} color={colors.text} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.iconBtn} onPress={() => setUploadVisible(true)}>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={() => setUploadVisible(true)}
+              accessibilityLabel="Add book"
+            >
               <Ionicons name="add" size={24} color={colors.primary} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.iconBtn} onPress={signOut}>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={signOut}
+              accessibilityLabel="Sign out"
+            >
               <Ionicons name="log-out-outline" size={20} color={colors.destructive} />
             </TouchableOpacity>
           </View>
@@ -138,24 +215,40 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
           )}
         </View>
 
-        {/* Filter Tabs */}
-        <View style={styles.tabs}>
-          {(['all', 'reading', 'completed', 'favorite'] as const).map((tab) => (
-            <TouchableOpacity
-              key={tab}
-              style={[styles.tab, filter === tab && styles.tabActive]}
-              onPress={() => setFilter(tab)}
-            >
-              <Text style={[styles.tabText, filter === tab && styles.tabTextActive]}>
-                {tab.charAt(0).toUpperCase() + tab.slice(1)}
-              </Text>
-            </TouchableOpacity>
-          ))}
+        {/* Filter Tabs & View Toggle */}
+        <View style={styles.filterRow}>
+          <View style={styles.tabs}>
+            {(['all', 'reading', 'completed', 'favorite'] as const).map((tab) => (
+              <TouchableOpacity
+                key={tab}
+                style={[styles.tab, filter === tab && styles.tabActive]}
+                onPress={() => setFilter(tab)}
+              >
+                <Text style={[styles.tabText, filter === tab && styles.tabTextActive]}>
+                  {tab === 'favorite' ? 'Favorites' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <TouchableOpacity
+            style={styles.viewToggleBtn}
+            onPress={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}
+          >
+            <Ionicons
+              name={viewMode === 'grid' ? 'list-outline' : 'grid-outline'}
+              size={18}
+              color={colors.textSecondary}
+            />
+          </TouchableOpacity>
         </View>
 
-        {/* Book List */}
+        {/* Book List / Grid */}
         <FlatList
+          key={viewMode}
           data={filteredBooks}
+          numColumns={viewMode === 'grid' ? 2 : 1}
+          columnWrapperStyle={viewMode === 'grid' ? styles.gridRow : undefined}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.list}
           refreshControl={
@@ -166,13 +259,34 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
               <Ionicons name="library-outline" size={48} color={colors.textMuted} />
               <Text style={styles.emptyTitle}>No books found</Text>
               <Text style={styles.emptySubtitle}>
-                {searchQuery ? 'Try another search term' : 'Add your first book to get started'}
+                {searchQuery
+                  ? 'Try another search term'
+                  : 'Upload a PDF, add a physical book, or discover online books'}
               </Text>
+              {!searchQuery && (
+                <View style={styles.emptyActions}>
+                  <TouchableOpacity
+                    style={styles.emptyPrimaryBtn}
+                    onPress={() => setUploadVisible(true)}
+                  >
+                    <Ionicons name="add" size={16} color={colors.primaryForeground} />
+                    <Text style={styles.emptyPrimaryBtnText}>Add Book</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.emptySecondaryBtn}
+                    onPress={() => setExternalSearchVisible(true)}
+                  >
+                    <Ionicons name="globe-outline" size={16} color={colors.text} />
+                    <Text style={styles.emptySecondaryBtnText}>Discover Online</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
           }
           renderItem={({ item }) => (
             <BookCard
               book={item}
+              viewMode={viewMode}
               onPress={() => onOpenBook(item)}
               onFavoriteToggle={() => handleToggleFavorite(item)}
               onMorePress={() => handleMorePress(item)}
@@ -180,11 +294,46 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ onOpenBook, onOpen
           )}
         />
 
+        {/* Floating Add Book Button (Bottom-Right) */}
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={() => setUploadVisible(true)}
+          activeOpacity={0.85}
+          accessibilityLabel="Add new book"
+        >
+          <Ionicons name="add" size={28} color={colors.primaryForeground} />
+        </TouchableOpacity>
+
         <UploadModal
           visible={uploadVisible}
           onClose={() => setUploadVisible(false)}
           onSuccess={fetchBooks}
         />
+
+        <ExternalSearchModal
+          visible={externalSearchVisible}
+          onClose={() => setExternalSearchVisible(false)}
+          onImported={fetchBooks}
+        />
+
+        <EditBookModal
+          visible={!!editingBook}
+          book={editingBook}
+          onClose={() => setEditingBook(null)}
+          onSuccess={(updated) => {
+            setBooks((prev) => prev.map((b) => (b.id === updated.id ? { ...b, ...updated } : b)));
+          }}
+        />
+
+        {reviewingBook && (
+          <ReviewModal
+            visible={!!reviewingBook}
+            bookId={reviewingBook.id}
+            bookTitle={reviewingBook.title}
+            onClose={() => setReviewingBook(null)}
+            onSuccess={() => setReviewingBook(null)}
+          />
+        )}
       </View>
     </SafeAreaView>
   );
@@ -204,6 +353,19 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: spacing.md,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  brandIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#f4a261',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   logoText: {
     fontSize: 22,
@@ -247,14 +409,22 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 13,
   },
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.md,
+    gap: spacing.sm,
+  },
   tabs: {
     flexDirection: 'row',
-    gap: spacing.sm,
-    marginBottom: spacing.md,
+    gap: 6,
+    flexWrap: 'wrap',
+    flex: 1,
   },
   tab: {
     paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     borderRadius: radius.full,
     backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
@@ -272,13 +442,42 @@ const styles = StyleSheet.create({
   tabTextActive: {
     color: colors.primaryForeground,
   },
+  viewToggleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  gridRow: {
+    gap: spacing.md,
+  },
   list: {
-    paddingBottom: spacing.xxl,
+    paddingBottom: 96,
+  },
+  fab: {
+    position: 'absolute',
+    right: spacing.lg,
+    bottom: spacing.xl,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: colors.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    elevation: 6,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
   },
   emptyContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 60,
+    paddingVertical: 56,
     gap: spacing.xs,
   },
   emptyTitle: {
@@ -290,5 +489,42 @@ const styles = StyleSheet.create({
   emptySubtitle: {
     fontSize: 12,
     color: colors.textMuted,
+    textAlign: 'center',
+    paddingHorizontal: spacing.lg,
+  },
+  emptyActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  emptyPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 9,
+    borderRadius: radius.md,
+  },
+  emptyPrimaryBtnText: {
+    color: colors.primaryForeground,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  emptySecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 9,
+    borderRadius: radius.md,
+  },
+  emptySecondaryBtnText: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

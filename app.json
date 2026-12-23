@@ -7,8 +7,10 @@
     "scheme": "jejakbaca",
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
+    "icon": "./assets/icon.png",
     "splash": {
-      "backgroundColor": "#0a0a0a",
+      "image": "./assets/splash-icon.png",
+      "backgroundColor": "#0b140f",
       "resizeMode": "contain"
     },
     "ios": {
@@ -17,6 +19,10 @@
     },
     "android": {
       "package": "com.jejakbaca.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#f4a261"
+      },
       "permissions": [
         "INTERNET",
         "READ_EXTERNAL_STORAGE",
@@ -29,7 +35,18 @@
       "expo-document-picker",
       "expo-asset",
       "expo-font",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "buildArchs": ["arm64-v8a"],
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "useLegacyPackaging": true
+          }
+        }
+      ]
     ],
     "extra": {
       "eas": {

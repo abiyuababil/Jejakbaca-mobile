@@ -1,29 +1,49 @@
-import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, KeyboardAvoidingView, Platform } from 'react-native';
+import React, { useState, useRef } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
 import { supabase } from '../lib/supabase';
 import { colors, radius, spacing } from '../lib/theme';
 import { useAuth } from '../hooks/useAuth';
+import { useDialog } from '../components/AppDialog';
 import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 
 export const AuthScreen = () => {
   const { signInAsGuest } = useAuth();
+  const { showDialog } = useDialog();
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const passwordRef = useRef<any>(null);
 
   const handleAuth = async () => {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanPassword = password.trim();
 
-    if (!cleanEmail || !cleanPassword) {
-      Alert.alert('Error', 'Please enter both email and password');
+    if (!cleanEmail || !password) {
+      showDialog({
+        title: 'Incomplete Fields',
+        message: 'Please enter both email and password.',
+        variant: 'warning',
+      });
       return;
     }
 
-    if (cleanPassword.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters');
+    if (isSignUp && password.length < 6) {
+      showDialog({
+        title: 'Password Too Short',
+        message: 'Password must be at least 6 characters.',
+        variant: 'warning',
+      });
       return;
     }
 
@@ -35,38 +55,48 @@ export const AuthScreen = () => {
       if (isSignUp) {
         const { data, error } = await supabase.auth.signUp({
           email: cleanEmail,
-          password: cleanPassword,
+          password,
         });
         if (error) throw error;
         if (data?.user && !data.session) {
-          Alert.alert('Check your email', 'Please verify your email address before signing in.');
+          showDialog({
+            title: 'Verify Your Email',
+            message: 'Please check your inbox and verify your email address before signing in.',
+            variant: 'success',
+          });
           setIsSignUp(false);
         }
       } else {
         const { error } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
-          password: cleanPassword,
+          password,
         });
         if (error) throw error;
       }
     } catch (err: any) {
-      Alert.alert('Login Failed', err.message || 'Please check your email and password');
+      showDialog({
+        title: 'Authentication Failed',
+        message: err?.message || 'Please check your email and password.',
+        variant: 'error',
+      });
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined} 
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={styles.container}
     >
       <View style={styles.card}>
         <View style={styles.logoRow}>
           <View style={styles.iconContainer}>
-            <Ionicons name="book" size={28} color={colors.primary} />
+            <Ionicons name="book-outline" size={26} color="#18181b" />
           </View>
-          <Text style={styles.title}>Jejak<Text style={{ color: colors.primary }}>Baca</Text></Text>
+          <Text style={styles.title}>
+            Jejak<Text style={{ color: '#f4a261' }}>Baca</Text>
+          </Text>
         </View>
 
         <Text style={styles.subtitle}>
@@ -82,38 +112,55 @@ export const AuthScreen = () => {
             value={email}
             onChangeText={setEmail}
             autoCapitalize="none"
+            autoCorrect={false}
             keyboardType="email-address"
+            textContentType="emailAddress"
+            returnKeyType="next"
+            onSubmitEditing={() => passwordRef.current?.focus()}
           />
         </View>
 
         <View style={styles.inputGroup}>
           <Text style={styles.label}>Password</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="••••••••"
-            placeholderTextColor={colors.textMuted}
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-          />
+          <View style={styles.passwordWrap}>
+            <TextInput
+              ref={passwordRef}
+              style={styles.passwordInput}
+              placeholder="••••••••"
+              placeholderTextColor={colors.textMuted}
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry={!showPassword}
+              autoCapitalize="none"
+              autoCorrect={false}
+              textContentType="password"
+              returnKeyType="done"
+              onSubmitEditing={handleAuth}
+            />
+            <TouchableOpacity
+              style={styles.eyeBtn}
+              onPress={() => setShowPassword((v) => !v)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+            >
+              <Ionicons
+                name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                size={20}
+                color={colors.textSecondary}
+              />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        <TouchableOpacity 
-          style={styles.button} 
-          onPress={handleAuth} 
-          disabled={loading}
-        >
+        <TouchableOpacity style={styles.button} onPress={handleAuth} disabled={loading}>
           {loading ? (
             <ActivityIndicator color={colors.primaryForeground} />
           ) : (
-            <Text style={styles.buttonText}>{isSignUp ? 'Sign Up (Instant)' : 'Sign In'}</Text>
+            <Text style={styles.buttonText}>{isSignUp ? 'Sign Up' : 'Sign In'}</Text>
           )}
         </TouchableOpacity>
 
-        <TouchableOpacity 
-          style={styles.switchButton} 
-          onPress={() => setIsSignUp(!isSignUp)}
-        >
+        <TouchableOpacity style={styles.switchButton} onPress={() => setIsSignUp(!isSignUp)}>
           <Text style={styles.switchText}>
             {isSignUp ? 'Already have an account? Sign In' : "Don't have an account? Sign Up"}
           </Text>
@@ -125,12 +172,13 @@ export const AuthScreen = () => {
           <View style={styles.divider} />
         </View>
 
-        {/* Guest / Demo Mode Button */}
-        <TouchableOpacity 
-          style={styles.guestButton} 
-          onPress={signInAsGuest}
-        >
-          <Ionicons name="person-outline" size={16} color={colors.text} style={{ marginRight: 6 }} />
+        <TouchableOpacity style={styles.guestButton} onPress={signInAsGuest}>
+          <Ionicons
+            name="person-outline"
+            size={16}
+            color={colors.text}
+            style={{ marginRight: 6 }}
+          />
           <Text style={styles.guestButtonText}>Continue as Guest (Demo Mode)</Text>
         </TouchableOpacity>
       </View>
@@ -163,7 +211,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: radius.md,
-    backgroundColor: 'rgba(59, 130, 246, 0.15)',
+    backgroundColor: '#f4a261',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -196,6 +244,25 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     color: colors.text,
     fontSize: 14,
+  },
+  passwordWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingLeft: spacing.md,
+    paddingRight: spacing.sm,
+  },
+  passwordInput: {
+    flex: 1,
+    paddingVertical: 12,
+    color: colors.text,
+    fontSize: 14,
+  },
+  eyeBtn: {
+    padding: 6,
   },
   button: {
     backgroundColor: colors.primary,
