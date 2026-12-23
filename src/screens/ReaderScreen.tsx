@@ -371,8 +371,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       throw new Error('PDF file is empty or unreadable.');
     }
 
-    // 512 KB chunks (2x fewer IPC calls, still safely under Android 1 MB Binder limit)
-    const CHUNK_SIZE = 512 * 1024;
+    // 256 KB chunks stay safely under Android Binder IPC limits even on large PDFs
+    const CHUNK_SIZE = 256 * 1024;
     const totalChunks = Math.ceil(base64.length / CHUNK_SIZE);
 
     webViewRef.current?.injectJavaScript(`if (window.__pdfReset) window.__pdfReset(); true;`);
@@ -386,8 +386,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
       webViewRef.current?.injectJavaScript(
         `if (window.__pdfChunk) window.__pdfChunk("${chunk}"); true;`
       );
-      if (i % 4 === 3) {
-        await new Promise((r) => setTimeout(r, 8));
+      if (i % 2 === 1) {
+        await new Promise((r) => setTimeout(r, 4));
       }
     }
 
@@ -396,6 +396,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
     webViewRef.current?.injectJavaScript(`
       if (window.__pdfCommit) {
         window.__pdfCommit(${resolvedPage}, "${fitMode}", ${zoom}, ${rotation}, ${isDarkPdf}, "${resolvedMode}", ${resolvedGap}, ${resolvedRatio}, ${ebookFontSizeRef.current}, "${ebookThemeRef.current}", "${ebookFontRef.current}");
+      } else if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', message: 'Viewer script not ready. Tap Retry.' }));
       }
       true;
     `);
@@ -614,7 +616,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   };
 
   const htmlContent = useMemo(
-    () => `
+    () => String.raw`
     <!DOCTYPE html>
     <html>
     <head>
@@ -785,6 +787,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           }
         }
 
+        window.onerror = function(msg, src, line, col) {
+          post({ type: 'ERROR', message: 'Viewer JS error: ' + msg + ' (line ' + line + ')' });
+        };
+
+        window.addEventListener('unhandledrejection', function(e) {
+          var reason = e && e.reason ? (e.reason.message || String(e.reason)) : 'Unknown promise error';
+          post({ type: 'ERROR', message: 'Viewer async error: ' + reason });
+        });
+
         function clearPageCache() {
           pageBitmapCache.forEach(function(item) {
             if (item && item.canvas) {
@@ -802,14 +813,18 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           ebookTextCache.clear();
         };
 
-        // Decode each 512KB chunk immediately into Uint8Array to avoid massive string concatenation
+        // Decode each 256KB chunk immediately into Uint8Array to avoid massive string concatenation
         window.__pdfChunk = function(chunk) {
-          const raw = atob(chunk);
-          const len = raw.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) bytes[i] = raw.charCodeAt(i);
-          pdfByteChunks.push(bytes);
-          pdfTotalBytes += len;
+          try {
+            const raw = atob(chunk);
+            const len = raw.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) bytes[i] = raw.charCodeAt(i);
+            pdfByteChunks.push(bytes);
+            pdfTotalBytes += len;
+          } catch (e) {
+            post({ type: 'ERROR', message: 'Chunk decode error: ' + (e ? e.message : '') });
+          }
         };
 
         window.__pdfCommit = function(targetPage, fitMode, customZoom, rot, darkMode, mode, gap, scrollRatio, ebSize, ebTheme, ebFont) {
@@ -832,6 +847,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             pdfByteChunks = [];
             pdfTotalBytes = 0;
 
+            post({ type: 'STATUS', text: 'Opening PDF (' + Math.round(merged.length / 1024) + ' KB)...' });
             loadPdf({ data: merged, disableWorker: true, disableAutoFetch: true }, targetPage, false);
           } catch (e) {
             post({ type: 'ERROR', message: e ? e.message : 'Decode failed' });
@@ -1587,16 +1603,40 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           });
         }
 
-        function loadPdf(params, targetPage, isRemoteStream) {
+        function loadPdf(params, targetPage, isRemoteStream, retryCount) {
+          const retries = retryCount || 0;
           if (typeof pdfjsLib === 'undefined') {
-            setTimeout(function() { loadPdf(params, targetPage, isRemoteStream); }, 250);
+            if (retries > 35) {
+              post({ type: 'ERROR', message: 'PDF engine failed to load. Check internet connection and tap Retry.' });
+              return;
+            }
+            if (retries === 4) {
+              post({ type: 'STATUS', text: 'Loading PDF engine...' });
+            }
+            setTimeout(function() { loadPdf(params, targetPage, isRemoteStream, retries + 1); }, 250);
             return;
           }
+
+          let settled = false;
+          let streamTimer = null;
+          if (isRemoteStream) {
+            streamTimer = setTimeout(function() {
+              if (!settled) {
+                settled = true;
+                post({ type: 'REMOTE_STREAM_FAILED' });
+              }
+            }, 10000);
+          }
+
           pdfjsLib.getDocument(params).promise.then(function(pdf) {
+            if (settled) return;
+            settled = true;
+            if (streamTimer) clearTimeout(streamTimer);
             pdfInstance = pdf;
             post({ type: 'PAGES', total: pdf.numPages });
             const safePage = Math.max(1, Math.min(targetPage || activePage || 1, pdf.numPages));
             activePage = safePage;
+            post({ type: 'STATUS', text: 'Preparing page ' + safePage + ' of ' + pdf.numPages + '...' });
             if (currentReadingMode === 'scroll') {
               teardownEbookView();
               buildScrollView(safePage, savedScrollRatio);
@@ -1609,6 +1649,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
               renderPage(safePage);
             }
           }).catch(function(err) {
+            if (settled) return;
+            settled = true;
+            if (streamTimer) clearTimeout(streamTimer);
             if (isRemoteStream) {
               // Seamless fallback to native download + local chunked streaming
               post({ type: 'REMOTE_STREAM_FAILED' });
@@ -1838,6 +1881,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
             const data = JSON.parse(event.nativeEvent.data);
             if (data.type === 'WEBVIEW_READY') {
               sendPdfToWebView();
+            } else if (data.type === 'STATUS' && data.text) {
+              setStatusText(data.text);
             } else if (data.type === 'PAGES' && data.total) {
               setTotalPages(data.total);
             } else if (data.type === 'RENDER_SUCCESS') {
@@ -1880,34 +1925,36 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           {loadingPdf && isReadable && <ActivityIndicator size="large" color={colors.primary} />}
           <Text style={styles.loadingText}>{statusText}</Text>
 
-          {!loadingPdf && (
-            <View style={styles.errorActions}>
-              <TouchableOpacity style={styles.attachBtn} onPress={() => sendPdfToWebView(true)}>
-                <Ionicons name="refresh" size={16} color={colors.primaryForeground} />
-                <Text style={styles.attachBtnText}>Retry</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.attachBtn} onPress={handlePickNewPdf}>
-                <Ionicons name="attach" size={16} color={colors.primaryForeground} />
-                <Text style={styles.attachBtnText}>Re-attach PDF</Text>
-              </TouchableOpacity>
-              {localPdfPath && (
-                <TouchableOpacity
-                  style={[
-                    styles.attachBtn,
-                    {
-                      backgroundColor: colors.surfaceSubtle,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                  onPress={handleOpenExternal}
-                >
-                  <Ionicons name="open-outline" size={16} color={colors.text} />
-                  <Text style={[styles.attachBtnText, { color: colors.text }]}>Open External</Text>
+          <View style={styles.errorActions}>
+            <TouchableOpacity style={styles.attachBtn} onPress={() => sendPdfToWebView(true)}>
+              <Ionicons name="refresh" size={16} color={colors.primaryForeground} />
+              <Text style={styles.attachBtnText}>Retry</Text>
+            </TouchableOpacity>
+            {!loadingPdf && (
+              <>
+                <TouchableOpacity style={styles.attachBtn} onPress={handlePickNewPdf}>
+                  <Ionicons name="attach" size={16} color={colors.primaryForeground} />
+                  <Text style={styles.attachBtnText}>Re-attach PDF</Text>
                 </TouchableOpacity>
-              )}
-            </View>
-          )}
+                {localPdfPath && (
+                  <TouchableOpacity
+                    style={[
+                      styles.attachBtn,
+                      {
+                        backgroundColor: colors.surfaceSubtle,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                    onPress={handleOpenExternal}
+                  >
+                    <Ionicons name="open-outline" size={16} color={colors.text} />
+                    <Text style={[styles.attachBtnText, { color: colors.text }]}>Open External</Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            )}
+          </View>
         </View>
       )}
 
